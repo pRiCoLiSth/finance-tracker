@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Мои финансы</title>
+<style>
+    body { font-family: sans-serif; max-width: 1100px; margin: 20px auto; padding: 0 20px; color: #222; }
+    h1 { margin-bottom: 10px; }
+    h2 { margin-top: 30px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { padding: 8px; border-bottom: 1px solid #ddd; text-align: left; font-size: 14px; }
+    th { background: #f0f0f0; }
+    input, select, button, textarea { padding: 6px 10px; font-size: 14px; }
+    button { cursor: pointer; }
+    .btn-small { padding: 3px 8px; font-size: 12px; margin-right: 4px; }
+    .btn-del { color: #b00; }
+
+    .pnl { display: flex; gap: 24px; margin: 20px 0; padding: 15px;
+           background: #f9f9f9; border-radius: 8px; flex-wrap: wrap; }
+    .pnl div { font-size: 18px; }
+    .income { color: #157a15; }
+    .expense { color: #c00; }
+    .profit { color: navy; font-weight: bold; }
+
+    .forms-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 16px 0; }
+    @media (max-width: 700px) { .forms-row { grid-template-columns: 1fr; } }
+    .form-card { padding: 16px; border-radius: 8px; border: 2px solid #ddd; }
+    .form-card h2 { margin-top: 0; font-size: 18px; }
+    .income-card { border-color: #b8e0b8; background: #f3fbf3; }
+    .expense-card { border-color: #f0c0c0; background: #fdf5f5; }
+    .form-card form { display: flex; flex-direction: column; gap: 8px; }
+    .form-card form input, .form-card form select { width: 100%; box-sizing: border-box; }
+
+    #error { color: #c00; margin: 10px 0; min-height: 20px; }
+
+    .limit-item { padding: 8px 12px; margin: 4px 0; background: #f4f4f4;
+                  border-radius: 4px; display: flex; align-items: center;
+                  justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .limit-item.exceeded { background: #ffe0e0; color: #a00; }
+
+    .stats-controls { display: flex; gap: 16px; flex-wrap: wrap; align-items: center;
+                      padding: 12px; background: #f7f7f7; border-radius: 8px; }
+    #stats-chart { max-width: 100%; margin-top: 12px; border-radius: 8px; }
+
+    #upload-status { margin-top: 8px; white-space: pre-wrap; font-family: monospace; font-size: 13px; }
+
+    .table-wrap { max-height: 500px; overflow-y: auto; }
+
+    dialog { border: none; border-radius: 10px; padding: 20px;
+             box-shadow: 0 4px 30px rgba(0,0,0,.35); min-width: 340px; }
+    dialog::backdrop { background: rgba(0,0,0,.4); }
+    dialog form { display: flex; flex-direction: column; gap: 8px; }
+    dialog .buttons { display: flex; gap: 8px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>Мои финансы</h1>
+
+<label>Период: <input id="period" value="2026-11" placeholder="YYYY-MM"></label>
+
+<div class="pnl">
+    <div>Поступления: <span id="income" class="income">0</span></div>
+    <div>Расходы: <span id="expense" class="expense">0</span></div>
+    <div>Разница: <span id="profit" class="profit">0</span></div>
+</div>
+
+<div id="error"></div>
+
+<div class="forms-row">
+    <div class="form-card income-card">
+        <h2>Поступление</h2>
+        <form id="income-form" data-kind="income">
+            <input name="amount" type="number" step="0.01" min="0.01" placeholder="Сумма" required>
+            <select name="category">
+                <option>ЗП</option><option>Переводы</option><option>Прочее</option>
+                <option value="__other__">Другое…</option>
+            </select>
+            <input name="category_other" placeholder="Своя категория" style="display:none">
+            <input name="date" type="date" required>
+            <input name="description" placeholder="Описание (необязательно)">
+            <button type="submit">Добавить поступление</button>
+        </form>
+    </div>
+
+    <div class="form-card expense-card">
+        <h2>Расход</h2>
+        <form id="expense-form" data-kind="expense">
+            <input name="amount" type="number" step="0.01" min="0.01" placeholder="Сумма" required>
+            <select name="category">
+                <option>Еда</option><option>Транспорт</option><option>Развлечения</option>
+                <option>Маркетплейсы</option><option>Прочее</option>
+                <option value="__other__">Другое…</option>
+            </select>
+            <input name="category_other" placeholder="Своя категория" style="display:none">
+            <input name="date" type="date" required>
+            <input name="description" placeholder="Описание (необязательно)">
+            <button type="submit">Добавить расход</button>
+        </form>
+    </div>
+</div>
+
+<div style="display:flex; justify-content:space-between; align-items:center; margin-top:30px">
+    <h2 style="margin:0">Лимиты на период</h2>
+    <button id="delete-limits-btn" style="background:#c00; color:white; border:none; padding:6px 12px; border-radius:6px; cursor:pointer; font-size:13px;">Удалить все лимиты</button>
+</div>
+<form id="limit-form" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+    <input name="category" placeholder="Категория" list="expense-cats" required>
+    <datalist id="expense-cats">
+        <option>Еда</option><option>Транспорт</option><option>Развлечения</option>
+        <option>Маркетплейсы</option><option>Прочее</option>
+    </datalist>
+    <input name="amount" type="number" step="0.01" min="0.01" placeholder="Лимит" required>
+    <button type="submit">Поставить лимит</button>
+</form>
+<div id="limits-list"></div>
+
+<h2>Статистика</h2>
+<div class="stats-controls">
+    <label>Разбивка:
+        <select id="stats-mode">
+            <option value="categories">По категориям</option>
+            <option value="months">По месяцам</option>
+            <option value="days">По дням (1 месяц)</option>
+        </select>
+    </label>
+    <label>Тип диаграммы:
+        <select id="stats-type">
+            <option value="bar">Столбцы</option>
+            <option value="pie">Круговая</option>
+            <option value="line">Линия</option>
+        </select>
+    </label>
+    <label>Операции:
+        <select id="stats-kind">
+            <option value="expense">Расходы</option>
+            <option value="income">Поступления</option>
+        </select>
+    </label>
+    <span id="months-wrap" style="display:none">
+        <label>Месяцев:
+            <select id="stats-count"><option>3</option><option selected>6</option><option>12</option></select>
+        </label>
+    </span>
+</div>
+<img id="stats-chart" alt="Диаграмма">
+
+<h2>Загрузить выписку (CSV или PDF)</h2>
+<div>
+    <input type="file" id="statement-file" accept=".csv,.pdf">
+    <button id="upload-btn">Загрузить</button>
+</div>
+<div id="upload-status"></div>
+
+<div style="display:flex; justify-content:space-between; align-items:center; margin-top:30px">
+    <h2 style="margin:0">Операции</h2>
+    <button id="delete-all-btn" style="background:#c00; color:white; border:none; padding:8px 16px; border-radius:6px; cursor:pointer; font-size:14px;">Удалить все операции</button>
+</div>
+<div class="table-wrap">
+<table>
+    <thead>
+        <tr><th>Дата</th><th>Тип</th><th>Сумма</th><th>Категория</th><th>Описание</th><th></th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+</table>
+</div>
+
+<dialog id="edit-dialog">
+    <form id="edit-form">
+        <h3 style="margin-top:0">Изменить операцию</h3>
+        <input type="hidden" name="id">
+        <select name="kind"><option value="income">Поступление</option><option value="expense">Расход</option></select>
+        <input name="amount" type="number" step="0.01" min="0.01" required>
+        <input name="category" placeholder="Категория" required>
+        <input name="date" type="date" required>
+        <input name="description" placeholder="Описание">
+        <div class="buttons">
+            <button type="submit">Сохранить</button>
+            <button type="button" id="edit-cancel">Отмена</button>
+        </div>
+    </form>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
