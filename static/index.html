@@ -14,9 +14,9 @@
     button { cursor: pointer; }
     .btn-small { padding: 3px 8px; font-size: 12px; margin-right: 4px; }
     .btn-del { color: #b00; }
+    .period-bar { display: flex; gap: 16px; align-items: center; margin: 20px 0; padding: 12px; background: #eef5ff; border-radius: 8px; flex-wrap: wrap; border: 1px solid #cce0ff; }
 
-    .pnl { display: flex; gap: 24px; margin: 20px 0; padding: 15px;
-           background: #f9f9f9; border-radius: 8px; flex-wrap: wrap; }
+    .pnl { display: flex; gap: 24px; margin: 20px 0; padding: 15px; background: #f9f9f9; border-radius: 8px; flex-wrap: wrap; }
     .pnl div { font-size: 18px; }
     .income { color: #157a15; }
     .expense { color: #c00; }
@@ -33,21 +33,15 @@
 
     #error { color: #c00; margin: 10px 0; min-height: 20px; }
 
-    .limit-item { padding: 8px 12px; margin: 4px 0; background: #f4f4f4;
-                  border-radius: 4px; display: flex; align-items: center;
-                  justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .limit-item { padding: 8px 12px; margin: 4px 0; background: #f4f4f4; border-radius: 4px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .limit-item.exceeded { background: #ffe0e0; color: #a00; }
 
-    .stats-controls { display: flex; gap: 16px; flex-wrap: wrap; align-items: center;
-                      padding: 12px; background: #f7f7f7; border-radius: 8px; }
+    .stats-controls { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; padding: 12px; background: #f7f7f7; border-radius: 8px; }
     #stats-chart { max-width: 100%; margin-top: 12px; border-radius: 8px; }
-
     #upload-status { margin-top: 8px; white-space: pre-wrap; font-family: monospace; font-size: 13px; }
-
     .table-wrap { max-height: 500px; overflow-y: auto; }
 
-    dialog { border: none; border-radius: 10px; padding: 20px;
-             box-shadow: 0 4px 30px rgba(0,0,0,.35); min-width: 340px; }
+    dialog { border: none; border-radius: 10px; padding: 20px; box-shadow: 0 4px 30px rgba(0,0,0,.35); min-width: 340px; }
     dialog::backdrop { background: rgba(0,0,0,.4); }
     dialog form { display: flex; flex-direction: column; gap: 8px; }
     dialog .buttons { display: flex; gap: 8px; margin-top: 8px; }
@@ -56,7 +50,12 @@
 <body>
 <h1>Мои финансы</h1>
 
-<label>Период: <input id="period" value="2026-11" placeholder="YYYY-MM"></label>
+<div class="period-bar">
+    <strong>Период просмотра:</strong>
+    <label>С: <input type="date" id="start-date"></label>
+    <label>По: <input type="date" id="end-date"></label>
+    <button id="apply-period" style="background:#0055aa; color:white; border:none; border-radius:4px;">Применить</button>
+</div>
 
 <div class="pnl">
     <div>Поступления: <span id="income" class="income">0</span></div>
@@ -100,7 +99,10 @@
 </div>
 
 <div style="display:flex; justify-content:space-between; align-items:center; margin-top:30px">
-    <h2 style="margin:0">Лимиты на период</h2>
+    <div>
+        <h2 style="margin:0">Лимиты на период</h2>
+        <label style="font-size:12px; color:#666;">Выберите месяц: <input type="month" id="limit-period" style="padding:2px;"></label>
+    </div>
     <button id="delete-limits-btn" style="background:#c00; color:white; border:none; padding:6px 12px; border-radius:6px; cursor:pointer; font-size:13px;">Удалить все лимиты</button>
 </div>
 <form id="limit-form" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
@@ -120,7 +122,7 @@
         <select id="stats-mode">
             <option value="categories">По категориям</option>
             <option value="months">По месяцам</option>
-            <option value="days">По дням (1 месяц)</option>
+            <option value="days">По дням</option>
         </select>
     </label>
     <label>Тип диаграммы:
@@ -136,11 +138,6 @@
             <option value="income">Поступления</option>
         </select>
     </label>
-    <span id="months-wrap" style="display:none">
-        <label>Месяцев:
-            <select id="stats-count"><option>3</option><option selected>6</option><option>12</option></select>
-        </label>
-    </span>
 </div>
 <img id="stats-chart" alt="Диаграмма">
 
