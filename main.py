@@ -1,6 +1,7 @@
 import base64
 import calendar
 import csv
+import hashlib
 import io
 import json
 import math
@@ -36,6 +37,11 @@ def init_db():
             period TEXT NOT NULL,
             amount REAL NOT NULL,
             UNIQUE(category, period)
+        );
+        CREATE TABLE IF NOT EXISTS imports (
+            file_hash TEXT PRIMARY KEY,
+            filename TEXT,
+            imported_at TEXT
         );
     """)
     conn.commit()
@@ -79,6 +85,17 @@ def _validate_tx(kind, amount, category, date_str):
 def add_transaction(date, kind, amount, category, description=""):
     amount, category, date = _validate_tx(kind, amount, category, date)
     conn = sqlite3.connect(DB)
+
+    # Проверка на дубликат: ищем точно такую же операцию
+    existing = conn.execute(
+        "SELECT id FROM transactions WHERE date=? AND kind=? AND amount=? AND category=? AND description=?",
+        (date, kind, amount, category, description or "")
+    ).fetchone()
+
+    if existing:
+        conn.close()
+        return None  # Сигнал о том, что операция уже есть
+
     cur = conn.execute(
         "INSERT INTO transactions (date, kind, amount, category, description) "
         "VALUES (?, ?, ?, ?, ?)",
@@ -445,14 +462,24 @@ def import_csv(text):
     if len(rows) < 2:
         raise ValueError("CSV пустой или без данных")
     txs = _rows_to_transactions(rows[0], rows[1:])
+
     count = 0
+    skipped = 0
+    errors = []
     for tx in txs:
         try:
-            add_transaction(**tx)
-            count += 1
-        except Exception:
-            pass
-    return count, []
+            res = add_transaction(**tx)
+            if res is None:
+                skipped += 1
+            else:
+                count += 1
+        except Exception as e:
+            errors.append(f"строка: {e}")
+
+    if skipped > 0:
+        errors.append(f"Пропущено дубликатов: {skipped}")
+
+    return count, errors
 
 
 def import_pdf(raw_bytes):
@@ -464,80 +491,81 @@ def import_pdf(raw_bytes):
     txs = []
     errors = []
 
+    # Используем set для защиты от дублей внутри одного файла
+    seen = set()
+
+    def add_unique(tx):
+        key = (tx['date'], tx['kind'], round(float(tx['amount']), 2), tx['category'], tx['description'])
+        if key not in seen:
+            seen.add(key)
+            txs.append(tx)
+
     with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
         for page_num, page in enumerate(pdf.pages, 1):
-            # 1. Пробуем извлечь таблицы (работает для многих банков)
+            # 1. Пробуем извлечь таблицы
             tables = page.extract_tables() or []
-            page_txs = []
             for table in tables:
-                if not table or len(table) < 2:
-                    continue
+                if not table or len(table) < 2: continue
                 try:
                     part = _rows_to_transactions(table[0], table[1:])
-                    page_txs.extend(part)
+                    for tx in part: add_unique(tx)
                 except Exception as e:
-                    errors.append(f"стр.{page_num} таблица: {e}")
+                    pass
 
-            # 2. Если таблицы не распознались (частая проблема Сбера) — парсим текст
-            if not page_txs:
-                text = page.extract_text() or ""
-                for line in text.split("\n"):
-                    line = line.strip()
-                    if not line: continue
+            # 2. ВСЕГДА читаем текст страницы (для Сбера это надежнее)
+            text = page.extract_text() or ""
+            for line in text.split("\n"):
+                line = line.strip()
+                if not line: continue
 
-                    # Ищем дату (например, 21.11.2026 или 05.11. 2026)
-                    date_match = re.search(r'(\d{2}\.\d{2}\.?\s?\d{4})', line)
-                    if not date_match:
+                date_match = re.search(r'(\d{2}\.\d{2}\.?\s?\d{4})', line)
+                if not date_match: continue
+
+                amounts = re.findall(r'([+-]?\s?\d{1,3}(?:\s\d{3})*,\d{2})', line)
+                if len(amounts) >= 2:
+                    amt_str = amounts[-2].replace(' ', '')
+                    kind = 'income' if '+' in amt_str else 'expense'
+                    amt_val = abs(_parse_amount(amt_str))
+
+                    try:
+                        date_v = _parse_date(date_match.group(1).replace(' ', ''))
+                    except ValueError:
                         continue
 
-                    # Ищем все суммы в строке. У Сбера их обычно две: сумма операции и остаток.
-                    amounts = re.findall(r'([+-]?\s?\d{1,3}(?:\s\d{3})*,\d{2})', line)
+                    desc = line
+                    desc = re.sub(r'\d{2}\.\d{2}\.?\s?\d{4}', '', desc)
+                    desc = re.sub(r'\d{2}:\d{2}', '', desc)
+                    desc = re.sub(r'\d{6}', '', desc)
+                    desc = re.sub(r'([+-]?\s?\d{1,3}(?:\s\d{3})*,\d{2})', '', desc)
+                    desc = re.sub(r'\s+', ' ', desc).strip()
 
-                    if len(amounts) >= 2:
-                        # Предпоследняя сумма — это операция, последняя — остаток на карте
-                        amt_str = amounts[-2].replace(' ', '')
-                        kind = 'income' if '+' in amt_str else 'expense'
-                        amt_val = abs(_parse_amount(amt_str))
+                    parts = desc.split(' ', 1)
+                    category = parts[0] if parts and parts[0] else "Импорт"
+                    description = parts[1] if len(parts) > 1 else ""
 
-                        try:
-                            date_v = _parse_date(date_match.group(1).replace(' ', ''))
-                        except ValueError as e:
-                            errors.append(f"Пропущена строка (неверная дата): {str(e)}")
-                            continue
-
-                        # Вычищаем строку от дат, времени и сумм, чтобы получить описание
-                        desc = line
-                        desc = re.sub(r'\d{2}\.\d{2}\.?\s?\d{4}', '', desc)
-                        desc = re.sub(r'\d{2}:\d{2}', '', desc)  # убираем время
-                        desc = re.sub(r'\d{6}', '', desc)  # убираем код авторизации
-                        desc = re.sub(r'([+-]?\s?\d{1,3}(?:\s\d{3})*,\d{2})', '', desc)
-                        desc = re.sub(r'\s+', ' ', desc).strip()
-
-                        # Первое слово обычно является категорией (например, "Супермаркеты")
-                        parts = desc.split(' ', 1)
-                        category = parts[0] if parts and parts[0] else "Импорт"
-                        description = parts[1] if len(parts) > 1 else ""
-
-                        page_txs.append({
-                            'date': date_v, 'kind': kind, 'amount': amt_val,
-                            'category': category, 'description': description
-                        })
-
-            txs.extend(page_txs)
+                    add_unique({
+                        'date': date_v, 'kind': kind, 'amount': amt_val,
+                        'category': category, 'description': description
+                    })
 
     if not txs:
-        raise ValueError(
-            "Не удалось извлечь операции из PDF. Убедитесь, что это не скан."
-            + (f" Детали: {'; '.join(errors[:3])}" if errors else "")
-        )
+        raise ValueError("Не удалось извлечь операции из PDF. Убедитесь, что это не скан.")
 
     count = 0
+    skipped = 0
     for tx in txs:
         try:
-            add_transaction(**tx)
-            count += 1
+            res = add_transaction(**tx)
+            if res is None:
+                skipped += 1
+            else:
+                count += 1
         except Exception as e:
             errors.append(f"сохранение: {e}")
+
+    if skipped > 0:
+        errors.append(f"Пропущено дубликатов: {skipped}")
+
     return count, errors
 
 
@@ -546,6 +574,15 @@ def import_file(filename, b64):
         raw = base64.b64decode(b64)
     except Exception:
         raise ValueError("Не удалось декодировать файл (base64)")
+
+    # Вычисляем уникальный отпечаток файла
+    file_hash = hashlib.sha256(raw).hexdigest()
+    conn = sqlite3.connect(DB)
+    existing = conn.execute("SELECT filename, imported_at FROM imports WHERE file_hash=?", (file_hash,)).fetchone()
+    conn.close()
+
+    if existing:
+        raise ValueError(f"Этот файл уже был загружен ранее ({existing[0]} в {existing[1]}). Повторная загрузка отменена.")
 
     name = (filename or "").lower()
     if name.endswith(".csv"):
@@ -558,12 +595,22 @@ def import_file(filename, b64):
                 continue
         if text is None:
             raise ValueError("Не могу определить кодировку файла")
-        return import_csv(text)
+        result = import_csv(text)
+    elif name.endswith(".pdf"):
+        result = import_pdf(raw)
+    else:
+        raise ValueError(f"Формат '{filename}' не поддерживается. Используйте CSV или PDF.")
 
-    if name.endswith(".pdf"):
-        return import_pdf(raw)
+    # Если импорт успешен и есть хотя бы одна операция — запоминаем файл
+    count, errors = result
+    if count > 0 or not errors:
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = sqlite3.connect(DB)
+        conn.execute("INSERT OR IGNORE INTO imports (file_hash, filename, imported_at) VALUES (?, ?, ?)", (file_hash, filename, now))
+        conn.commit()
+        conn.close()
 
-    raise ValueError(f"Формат '{filename}' не поддерживается. Используйте CSV или PDF.")
+    return result
 
 
 # ===================== HTTP =====================
