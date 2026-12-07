@@ -3,6 +3,7 @@ import calendar
 import csv
 import io
 import json
+import math
 import re
 import sqlite3
 from datetime import datetime, date
@@ -46,19 +47,32 @@ def init_db():
 def _validate_tx(kind, amount, category, date_str):
     if kind not in ("income", "expense"):
         raise ValueError("Тип должен быть 'income' или 'expense'")
+
     try:
         amount = float(amount)
     except (TypeError, ValueError):
         raise ValueError(f"Сумма не число: {amount}")
+
+    # Проверка на бесконечность и NaN (не число)
+    if math.isnan(amount) or math.isinf(amount):
+        raise ValueError(f"Сумма не может быть бесконечной или NaN: {amount}")
+
     if amount <= 0:
         raise ValueError(f"Сумма должна быть больше 0: {amount}")
+
     category = str(category).strip()
     if not category:
         raise ValueError("Категория не может быть пустой")
+
+    # Проверка реальности даты
     try:
-        datetime.strptime(str(date_str)[:10], "%Y-%m-%d")
-    except ValueError:
-        raise ValueError(f"Дата должна быть YYYY-MM-DD: {date_str}")
+        dt = datetime.strptime(str(date_str)[:10], "%Y-%m-%d")
+        # Отсекаем нереальные года (например, 0001 или 9999)
+        if dt.year < 1900 or dt.year > 2100:
+            raise ValueError("Год вне допустимого диапазона (1900-2100)")
+    except ValueError as e:
+        raise ValueError(f"Ошибка в дате '{date_str}': несуществующая дата или неверный формат. ({e})")
+
     return amount, category, str(date_str)[:10]
 
 
@@ -264,12 +278,15 @@ def build_chart(labels, values, chart_type, title):
     plt.rcParams["font.family"] = "DejaVu Sans"
     fig, ax = plt.subplots(figsize=(10, 5))
 
-    if not labels or sum(values) == 0:
+    if not labels or not values or sum(values) == 0:
         ax.text(0.5, 0.5, "Нет данных", ha="center", va="center", fontsize=20)
         ax.axis("off")
     else:
         if chart_type == "pie":
-            ax.pie(values, labels=labels, autopct="%1.1f%%", startangle=90)
+            try:
+                ax.pie(values, labels=labels, autopct="%1.1f%%", startangle=90)
+            except ZeroDivisionError:
+                ax.text(0.5, 0.5, "Ошибка данных", ha="center", va="center")
             ax.axis("equal")
         elif chart_type == "line":
             ax.plot(labels, values, marker="o", color="#4a90d9", linewidth=2)
@@ -298,14 +315,21 @@ def _parse_amount(s):
     if s is None:
         return 0.0
     if isinstance(s, (int, float)):
-        return float(s)
+        val = float(s)
+        if math.isnan(val) or math.isinf(val):
+            return 0.0
+        return val
+
     s = str(s).strip()
     if not s or s in ("-", "—", "–"):
         return 0.0
+
     if re.fullmatch(r"\d{1,4}[./-]\d{1,2}[./-]\d{2,4}", s):
         return 0.0
+
     s = re.sub(r"[₽$€\s\xa0]", "", s)
     s = s.replace("р.", "").replace("руб.", "")
+
     if "," in s and "." in s:
         if s.rfind(",") > s.rfind("."):
             s = s.replace(".", "").replace(",", ".")
@@ -313,8 +337,12 @@ def _parse_amount(s):
             s = s.replace(",", "")
     elif "," in s:
         s = s.replace(",", ".")
+
     try:
-        return float(s)
+        val = float(s)
+        if math.isnan(val) or math.isinf(val):
+            return 0.0
+        return val
     except ValueError:
         return 0.0
 
@@ -473,7 +501,8 @@ def import_pdf(raw_bytes):
 
                         try:
                             date_v = _parse_date(date_match.group(1).replace(' ', ''))
-                        except ValueError:
+                        except ValueError as e:
+                            errors.append(f"Пропущена строка (неверная дата): {str(e)}")
                             continue
 
                         # Вычищаем строку от дат, времени и сумм, чтобы получить описание
