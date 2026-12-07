@@ -133,6 +133,7 @@ def delete_transaction(id):
 def delete_all_transactions():
     conn = sqlite3.connect(DB)
     conn.execute("DELETE FROM transactions")
+    conn.execute("DELETE FROM imports")  # <--- ДОБАВЛЕНА ЭТА СТРОКА
     conn.commit()
     conn.close()
 
